@@ -65,6 +65,7 @@ flowchart LR
 |---|---|
 | `webblox/index.html`, `host.css` | Host page. Every DOM id in it is looked up by `WasmPlayer.js`; keep them. |
 | `webblox/host.js` | Relay (sw → epoxy → Wisp), cookie jar, session, launcher, engine boot. |
+| `webblox/quicklogin.js` | Quick Login: create a code, wait for approval, trade it for a session. |
 | `webblox/sw.js` | Service worker scoped to `/blox/` that hands cross-origin requests to the page. |
 | `server/blox.ts` | `createBloxHandler(paths)`: serves `/blox/*` with the isolation headers, sends the gzip copy of `WebClient.wasm`, falls back to Roblox's CDN for engine files missing on disk. |
 | `server.ts` | Standalone server: `/blox/` plus a Wisp server at `/wisp/` limited to Roblox hosts on port 443. |
@@ -141,8 +142,13 @@ the proxy signs in the player too.
 ## Signing in
 
 Joining needs a `.ROBLOSECURITY` session (without one Roblox answers 524 "Not
-authorized"). Two ways:
+authorized"). Three ways:
 
+- **Quick Login:** press Use Quick Login in the sign-in prompt, then scan the
+  QR code, or enter the code under Settings → Quick Login in the Roblox app on
+  a signed-in phone. The session stays in that browser's `localStorage`. Roblox
+  expects both devices to be near each other, and it sees the Wisp server's
+  location as this browser's.
 - **Through a Scramjet 2 proxy on the same origin:** sign in to roblox.com
   there with "Email me a One Time Code" (password sign-in does not get
   through the proxy). If you get a CAPTCHA, use audio mode; for 2FA, pick

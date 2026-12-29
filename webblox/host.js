@@ -5,13 +5,16 @@
 //    and goes out over Wisp through epoxy, which runs TLS in this page, so the
 //    Wisp server never sees the session. Cookies live in a jar in localStorage.
 // 2. Takes the Roblox session (.ROBLOSECURITY) from a Scramjet 2 browser on
-//    this origin, if you signed in to roblox.com there, or asks for it.
+//    this origin, if you signed in to roblox.com there, or asks for it: Quick
+//    Login (quicklogin.js) or a pasted cookie.
 // 3. Boots WasmPlayer.js the way Roblox's WasmLoader.js does, pointed at the
 //    engine on this server.
 //
 // ?placeId=<id> joins that experience (&gameInstanceId=<job id> one server of
 // it); without a place the page is a launcher. With a Scramjet 2 proxy,
 // roblox.com's Play button opens this page (integrations/scramjet/plugin.ts).
+
+import { quickLogin } from "./quicklogin.js";
 
 const ROOT = new URL("./", import.meta.url);
 const ENGINE_BASE = new URL("engine", ROOT).href;
@@ -286,7 +289,9 @@ navigator.serviceWorker.addEventListener("message", async (event) => {
     const result = await upstream(message);
     port.postMessage({ ok: true, ...result }, [result.body]);
   } catch (error) {
-    console.error("[blox] relay failed:", message.method, message.url, error);
+    // A Quick Login QR image URL carries the code's private key.
+    const logged = message.url.replace(/(\/auth-token-service\/[^?]*)\?.*/, "$1");
+    console.error("[blox] relay failed:", message.method, logged, error);
     port.postMessage({ ok: false, error: String(error?.message || error) });
   }
 });
@@ -357,20 +362,86 @@ function askForSession(expired) {
     shade.innerHTML = `
       <form novalidate aria-labelledby="session-title">
         <h1 id="session-title"></h1>
+        <p>Use Quick Login to approve this browser from a phone that is signed in to Roblox.</p>
+        <button type="button" class="quick">Use Quick Login</button>
+        <div class="quick-panel" hidden>
+          <img alt="Quick Login QR code">
+          <strong class="quick-code"></strong>
+          <p>Scan the QR code, or in the Roblox app open Settings, then Quick Login, and enter this code. Only approve a code you asked for.</p>
+        </div>
+        <p class="quick-status" role="status"></p>
         <p>If this site has a proxy browser, sign in to roblox.com there (choose the email one-time code), then press Sign in here.</p>
         <p>Or paste the value of your <code>.ROBLOSECURITY</code> cookie. It stays in this browser and is sent only to Roblox, encrypted end to end.</p>
         <input name="cookie" type="password" autocomplete="off" spellcheck="false" aria-label=".ROBLOSECURITY (optional)" aria-describedby="session-error">
         <p class="error" id="session-error" role="alert"></p>
         <div class="actions">
-          <button type="button" class="secondary">Back</button>
+          <button type="button" class="secondary back">Back</button>
           <button type="submit">Sign in</button>
         </div>
       </form>`;
     const form = shade.querySelector("form");
     const input = form.querySelector("input");
     const error = form.querySelector(".error");
-    const [back, submit] = form.querySelectorAll("button");
+    const back = form.querySelector(".back");
+    const submit = form.querySelector('[type="submit"]');
+    const quick = form.querySelector(".quick");
+    const panel = form.querySelector(".quick-panel");
+    const note = form.querySelector(".quick-status");
     form.querySelector("h1").textContent = expired ? "Your Roblox session expired" : "Sign in to Roblox";
+    const lock = (locked) => {
+      for (const button of [quick, back, submit]) button.disabled = locked;
+    };
+    const finish = () => {
+      shade.remove();
+      resolve();
+    };
+    // The Quick Login waiting for approval: { controller, done }.
+    let attempt = null;
+    const stopQuickLogin = () => {
+      attempt?.controller.abort();
+      attempt = null;
+      panel.hidden = true;
+      note.textContent = "";
+    };
+    const runQuickLogin = async (signal) => {
+      try {
+        const outcome = await quickLogin(upstream, {
+          signal,
+          onCode: ({ code, image }) => {
+            panel.querySelector("img").src = image;
+            panel.querySelector(".quick-code").textContent = code;
+            panel.hidden = false;
+            note.textContent = "Waiting for approval…";
+          },
+          onLinked: (name) => {
+            note.textContent = `Now approve the sign-in for ${name} on your phone.`;
+          },
+          onApproved: () => {
+            lock(true);
+            note.textContent = "Signing in…";
+          },
+        });
+        if (outcome === "aborted") return;
+        if (outcome === "signed-in") {
+          const value = savedSession();
+          // Kept as chosen here, so an older proxy sign-in cannot replace it.
+          if (value && (await trySession(value, true))) return finish();
+          throw new Error("Roblox approved the code but gave no usable session.");
+        }
+        note.textContent = outcome === "expired" ? "That code expired." : "The sign-in was cancelled on your other device.";
+      } catch (err) {
+        if (signal.aborted) return;
+        note.textContent = `Quick Login failed: ${err.message || err}`;
+      }
+      panel.hidden = true;
+      lock(false);
+    };
+    quick.addEventListener("click", () => {
+      quick.disabled = true;
+      note.textContent = "Getting a code…";
+      const controller = new AbortController();
+      attempt = { controller, done: runQuickLogin(controller.signal) };
+    });
     const fail = (text) => {
       error.textContent = text;
       input.setAttribute("aria-invalid", "true");
@@ -380,26 +451,36 @@ function askForSession(expired) {
       error.textContent = "";
       input.removeAttribute("aria-invalid");
     });
-    back.addEventListener("click", () => location.assign(ROOT.href));
+    back.addEventListener("click", async () => {
+      const done = attempt?.done;
+      stopQuickLogin();
+      lock(true);
+      // Give the code's cancellation a moment to go out before leaving.
+      await Promise.race([done, new Promise((left) => setTimeout(left, 2000))]);
+      location.assign(ROOT.href);
+    });
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
       const pasted = input.value.trim().replace(/^\.ROBLOSECURITY=/, "");
       if (pasted && !pasted.startsWith(SESSION_PREFIX)) return fail("That isn't a .ROBLOSECURITY value.");
+      // Choosing this way in: a later phone approval must not replace it.
+      stopQuickLogin();
+      lock(true);
+      const reject = (text) => {
+        lock(false);
+        fail(text);
+      };
       const value = pasted || (await proxySession());
-      if (!value) return fail("No Roblox sign-in found in this site's proxy browser. Paste your .ROBLOSECURITY instead.");
-      submit.disabled = true;
+      if (!value) return reject("No Roblox sign-in found in this site's proxy browser. Paste your .ROBLOSECURITY instead.");
       let accepted = false;
       try {
         accepted = await trySession(value, Boolean(pasted));
       } catch (err) {
         forgetSession();
-        submit.disabled = false;
-        return fail(`Couldn't reach Roblox: ${err.message || err}`);
+        return reject(`Couldn't reach Roblox: ${err.message || err}`);
       }
-      submit.disabled = false;
-      if (!accepted) return fail(pasted ? "Roblox rejected that session." : "The sign-in in this site's proxy browser has expired. Sign in there again.");
-      shade.remove();
-      resolve();
+      if (!accepted) return reject(pasted ? "Roblox rejected that session." : "The sign-in in this site's proxy browser has expired. Sign in there again.");
+      finish();
     });
     document.body.append(shade);
     input.focus();

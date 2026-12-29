@@ -46,7 +46,12 @@ html, body { width: 100%; height: 100%; overflow: hidden; background: #18191c; c
 .session {
   position: fixed; inset: 0; z-index: 10; display: grid; place-items: center; background: rgba(0, 0, 0, 0.6);
 }
-.session form { display: grid; gap: 12px; width: min(92vw, 420px); padding: 22px; border-radius: 12px; background: #232527; }
+.session form { display: grid; gap: 12px; width: min(92vw, 420px); max-height: calc(100dvh - 24px); overflow: auto; padding: 22px; border-radius: 12px; background: #232527; }
+.quick-panel { display: grid; justify-items: center; gap: 8px; text-align: center; }
+.quick-panel[hidden] { display: none; }
+.quick-panel img { width: 181px; height: 181px; padding: 8px; border-radius: 8px; background: #fff; image-rendering: pixelated; }
+.quick-code { font-size: 28px; letter-spacing: 0.2em; }
+.quick-status:empty { display: none; }
 .session h1 { font-size: 19px; }
 .session p { color: #bbb; font-size: 14px; line-height: 1.45; }
 .session input {

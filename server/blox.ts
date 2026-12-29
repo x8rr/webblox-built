@@ -9,7 +9,7 @@ import { extname, normalize, resolve, sep } from "node:path";
 
 export const BLOX_PREFIX = "/blox/";
 
-const HOST_FILES: Record<string, true> = { "index.html": true, "host.js": true, "host.css": true, "sw.js": true };
+const HOST_FILES: Record<string, true> = { "index.html": true, "host.js": true, "host.css": true, "quicklogin.js": true, "sw.js": true };
 const MIME_TYPES: Record<string, string> = {
   ".css": "text/css; charset=utf-8",
   ".html": "text/html; charset=utf-8",
@@ -26,7 +26,7 @@ const MIME_TYPES: Record<string, string> = {
 const ENGINE_PATH = /^[A-Za-z0-9_@ .()+-]+(?:\/[A-Za-z0-9_@ .()+-]+)*$/;
 
 export type BloxPaths = {
-  /** webblox/: index.html, host.js, host.css, sw.js. */
+  /** webblox/: index.html, host.js, host.css, quicklogin.js, sw.js. */
   host: string;
   /** vendor/webblox/engine/. */
   engine: string;
