@@ -16,7 +16,7 @@ Needs [Bun](https://bun.sh) and Node 18+ (for the fetch script).
 
 ```sh
 bun install
-bun run fetch:webblox   # ~255 MB into vendor/webblox/engine/
+bun run fetch:webblox   # ~280 MB into vendor/webblox/engine/
 bun start               # http://127.0.0.1:8080/blox/
 ```
 
@@ -82,10 +82,15 @@ bun run fetch:webblox version-f807b21caba84809   # a specific upload
 It resolves the version from
 `clientsettings.roblox.com/v2/client-version/WebClientApp`, downloads
 `WasmPlayer.js`, `WebClient.js`, `WebClient.wasm` (~100 MB),
-`WebClient.metadata.json`, `audio-processor-fast.js` and the ~2900 content
-files the metadata lists, gzips `WebClient.wasm`, and pins the live flags.
-Files already on disk with the right size are skipped, so an interrupted run
-resumes. A new version replaces the old one. Rerun it to update.
+`audio-processor-fast.js`, the file index (`WebClient.fsindex.txt`, or
+`WebClient.metadata.json` on older builds) and the ~2900 content files it
+lists, gzips `WebClient.wasm`, and pins the live flags. Files already on disk
+with the right size are skipped, so an interrupted run resumes. A new version
+replaces the old one.
+
+The engine does not update itself, and Roblox's servers stop accepting old
+ones. Rerun the fetch script after a Roblox release, in every deployment: each
+has its own copy of the engine. No server restart is needed; reload the page.
 
 ## Embedding in your own server
 
@@ -159,6 +164,28 @@ authorized"). Three ways:
 
 Using a modified client carries a small risk of an account warning from
 Roblox. Proceed with caution.
+
+## Troubleshooting
+
+**Error 280, "Disconnected from game, please reconnect".** Roblox uses 280 for
+an out-of-date client. Compare the engine you have with the live one, and run
+`bun run fetch:webblox` if they differ:
+
+```sh
+cat vendor/webblox/engine/version.json
+curl https://clientsettings.roblox.com/v2/client-version/WebClientApp
+```
+
+**CORS or `Cross-Origin-Resource-Policy` errors, or a `405` on a preflight.**
+The page never calls Roblox directly: `sw.js` must catch every request. In
+DevTools, under Application → Service workers, leave **Bypass for network**
+unchecked. Then reload normally (not with Shift).
+
+**`[wasm-cors] engine sent non-allowlisted request header`.** A warning from
+Roblox's own engine. The request still goes through the relay.
+
+**`WebAssembly.Memory(): could not allocate memory`.** The engine needs one
+large block of memory. Close other tabs running it, or restart the browser.
 
 ## Tests
 
