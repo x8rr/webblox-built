@@ -19,6 +19,7 @@ import { quickLogin } from "./quicklogin.js";
 const ROOT = new URL("./", import.meta.url);
 const ENGINE_BASE = new URL("engine", ROOT).href;
 const WISP_KEY = "blox.wisp";
+const RELAY_KEY = "blox.relay";
 const JAR_KEY = "blox.cookies";
 const MANUAL_KEY = "blox.manual";
 // ?placeId=…&gameInstanceId=…: join that server of the place (roblox.com's
@@ -52,24 +53,27 @@ const say = (text) => {
 
 // ---- Wisp transport ---------------------------------------------------------
 
-// Opened with ?wisp=<server> (the opener may be on another origin, so
-// localStorage cannot carry it), the page remembers that server for the joins
-// that follow. Otherwise it uses /wisp/ on this host, which server.ts serves.
+// Opened with ?wisp=<server> or ?relay=<server> (the opener may be on another
+// origin, so localStorage cannot carry it), the page remembers that server for
+// the joins that follow. Otherwise it uses /wisp/ and /relay/ on this host,
+// which server.ts serves; a page on a static host has to be given both.
 
-function wispUrl() {
+function serverUrl(param, key, path) {
   const url = new URL(location.href);
-  const given = url.searchParams.get("wisp");
+  const given = url.searchParams.get(param);
   if (given !== null) {
-    if (/^wss?:\/\//i.test(given)) localStorage.setItem(WISP_KEY, given);
-    url.searchParams.delete("wisp");
+    if (/^wss?:\/\//i.test(given)) localStorage.setItem(key, given);
+    url.searchParams.delete(param);
     history.replaceState(history.state, "", url);
   }
-  const stored = localStorage.getItem(WISP_KEY);
+  const stored = localStorage.getItem(key);
   if (stored && /^wss?:\/\//i.test(stored)) return stored;
-  return `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/wisp/`;
+  return `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}${path}`;
 }
 
-const WISP = wispUrl();
+const WISP = serverUrl("wisp", WISP_KEY, "/wisp/");
+// Where game traffic goes when UDP is blocked (relay.js).
+const RELAY = serverUrl("relay", RELAY_KEY, "/relay/");
 // Epoxy waits forever on a Wisp server that never answers; give up instead.
 const REQUEST_TIMEOUT_MS = 30_000;
 
@@ -648,6 +652,8 @@ async function boot() {
   // What Roblox's WasmLoader.js leaves behind for WasmPlayer.js. channel null
   // keeps the engine on the production flags and channel.
   window.__wasmLoaderContext = { engineBase: ENGINE_BASE, channel: null, server: "prod" };
+  // For relay.js. ?direct=0 skips the direct connection to the game server.
+  window.__bloxRelay = { url: RELAY, direct: new URLSearchParams(location.search).get("direct") !== "0" };
   await loadScript(`${ENGINE_BASE}/WasmPlayer.js`);
 }
 

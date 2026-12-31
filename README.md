@@ -12,11 +12,13 @@ them straight from Roblox's CDN.
 
 ## Quick start
 
-Needs [Bun](https://bun.sh) and Node 18+ (for the fetch script).
+Needs [Bun](https://bun.sh), Node 18+ (for the fetch script) and
+[Go](https://go.dev) 1.24+ (for the game traffic relay).
 
 ```sh
 bun install
 bun run fetch:webblox   # ~280 MB into vendor/webblox/engine/
+bun run build:relay     # into vendor/bin/
 bun start               # http://127.0.0.1:8080/blox/
 ```
 
@@ -36,7 +38,9 @@ flowchart LR
   SW -- postMessage --> H[host.js<br/>epoxy, cookie jar]
   H -- TLS inside the browser --> W[Wisp server /wisp/]
   W --> R[Roblox HTTPS APIs]
-  E -- WebTransport, direct --> Q[*.qdmux.roblox.com<br/>game servers]
+  E -- WebTransport, localhost only --> Q[*.qdmux.roblox.com<br/>game servers]
+  E -. otherwise: WebSocket .-> Y[Relay /relay/]
+  Y -- WebTransport --> Q
 ```
 
 - `/blox/` is served **cross-origin isolated** (COOP `same-origin` + COEP
@@ -48,8 +52,10 @@ flowchart LR
   over Wisp with [epoxy](https://github.com/MercuryWorkshop/epoxy-transport),
   which terminates TLS in the browser, so the Wisp server never sees the
   session. Cookies live in a jar in `localStorage`.
-- Game traffic is WebTransport straight to `*.qdmux.roblox.com`, not through
-  Wisp.
+- Game traffic is WebTransport (UDP) to `*.qdmux.roblox.com`, not Wisp.
+  `relay.js` tries it straight from the browser and otherwise sends it over a
+  WebSocket (HTTPS) to `/relay/`, which makes the connection from the server.
+  See [The game traffic relay](#the-game-traffic-relay).
 - Join quirks handled in `host.js`: `gamejoin` is called with
   `rbx-user-agent: Roblox/Darwin` and the `*.qdmux.roblox.com` name is derived
   from the join response when Roblox leaves `gameFqdn` out; other requests get
@@ -66,9 +72,12 @@ flowchart LR
 | `webblox/index.html`, `host.css` | Host page. Every DOM id in it is looked up by `WasmPlayer.js`; keep them. |
 | `webblox/host.js` | Relay (sw → epoxy → Wisp), cookie jar, session, launcher, engine boot. |
 | `webblox/quicklogin.js` | Quick Login: create a code, wait for approval, trade it for a session. |
-| `webblox/sw.js` | Service worker scoped to `/blox/` that hands cross-origin requests to the page. |
+| `webblox/sw.js` | Service worker scoped to `/blox/` that hands cross-origin requests to the page, and puts `relay.js` in front of the engine's script. |
+| `webblox/relay.js` | WebTransport fallback: direct first, then over a WebSocket to the relay. |
+| `server/relay.ts` | `createRelay(program)`: the relay's WebSocket side, limited to Roblox's game servers. |
+| `relay/main.go` | Makes one player's WebTransport connection to the game server. |
 | `server/blox.ts` | `createBloxHandler(paths)`: serves `/blox/*` with the isolation headers, sends the gzip copy of `WebClient.wasm`, falls back to Roblox's CDN for engine files missing on disk. |
-| `server.ts` | Standalone server: `/blox/` plus a Wisp server at `/wisp/` limited to Roblox hosts on port 443. |
+| `server.ts` | Standalone server: `/blox/`, a Wisp server at `/wisp/` limited to Roblox hosts on port 443, and the relay at `/relay/`. |
 | `scripts/fetch-webblox.mjs` | Downloads the engine from `setup.rbxcdn.com` (resumable, size-checked). |
 | `integrations/scramjet/` | Optional: a Scramjet 2 frame plugin that turns Play on roblox.com into `/blox/`. |
 
@@ -92,10 +101,44 @@ The engine does not update itself, and Roblox's servers stop accepting old
 ones. Rerun the fetch script after a Roblox release, in every deployment: each
 has its own copy of the engine. No server restart is needed; reload the page.
 
+## The game traffic relay
+
+Without it a join ends in **error 279** in two cases:
+
+- **The page is not on localhost.** Roblox's game servers accept a
+  WebTransport connection only from their own pages or `localhost`, and a
+  browser cannot change the `Origin` it sends. So every hosted or tunnelled
+  deployment plays through the relay.
+- **The network blocks UDP**, as schools and offices often do.
+
+The page tries the direct connection for up to 3 seconds, then uses the relay
+over HTTPS. Nothing needs configuring when `server.ts` serves the page and
+`bun run build:relay` has been run. The server needs outbound UDP, and logs
+each connection it relays (`[webblox] relay …`).
+
+| URL parameter | Effect |
+|---|---|
+| `?relay=wss://your.backend/relay/` | Use a relay on another host. Remembered, like `?wisp=`. |
+| `?direct=0` | Skip the direct connection, to test the relay (with `?placeId=`). |
+
+The browser console says which way connected (`[relay] connected …`), or why
+the relay could not. Everything goes over one TCP connection, so expect more
+lag than a direct connection when the network drops packets.
+
+The relay makes the game connection itself, so **it can read and change game
+traffic**, unlike the Wisp server. Only open `?relay=` links to a server you
+trust.
+
+The connection is made by a small Go program, `relay/main.go`, because the
+JavaScript WebTransport clients cannot set `Origin`. It uses
+[`webtransport-go`](https://github.com/quic-go/webtransport-go) 0.9.0: later
+releases need QUIC features the game servers do not have.
+
 ## Embedding in your own server
 
-1. Copy `webblox/`, `server/blox.ts` and `scripts/fetch-webblox.mjs`, and add
-   `@mercuryworkshop/epoxy-transport` (3.x) as a dependency.
+1. Copy `webblox/`, `server/blox.ts`, `server/relay.ts`, `relay/` and
+   `scripts/fetch-webblox.mjs`. Add `@mercuryworkshop/epoxy-transport` (3.x)
+   and `ws`, and build the relay with `go build -C relay`.
 2. Mount the handler (Bun):
 
    ```ts
@@ -118,7 +161,24 @@ has its own copy of the engine. No server restart is needed; reload the page.
    opened with `?wisp=wss://…`, which it then remembers. If you run your own,
    restrict it to Roblox like `server.ts` does, or it is an open proxy.
    Roblox rate-limits per IP, and the IP it sees is the Wisp server's.
-4. Open `/blox/?placeId=…` in a new tab or popup, never an iframe.
+4. Mount the relay on your `node:http` server's `upgrade` event, and have any
+   reverse proxy pass WebSockets on that path through:
+
+   ```ts
+   import { createRelay, RELAY_PATH } from "./server/relay";
+
+   const relay = createRelay("path/to/built/relay");
+   server.on("upgrade", (req, socket, head) => {
+     if (req.url?.startsWith(RELAY_PATH)) relay(req, socket, head);
+   });
+   ```
+
+5. Open `/blox/?placeId=…` in a new tab or popup, never an iframe.
+
+A page served from a static host (a CDN such as jsDelivr) has no `/wisp/` or
+`/relay/` of its own: open it with both `?wisp=` and `?relay=` pointing at your
+backend. That host still has to provide the engine files and the isolation
+headers; this repo does not include a static build.
 
 ## Scramjet integration
 
@@ -176,6 +236,10 @@ cat vendor/webblox/engine/version.json
 curl https://clientsettings.roblox.com/v2/client-version/WebClientApp
 ```
 
+**Error 279.** No connection to the game server. The browser console's
+`[relay]` lines and the server's `[webblox] relay` lines say what each attempt
+did; see [The game traffic relay](#the-game-traffic-relay).
+
 **CORS or `Cross-Origin-Resource-Policy` errors, or a `405` on a preflight.**
 The page never calls Roblox directly: `sw.js` must catch every request. In
 DevTools, under Application → Service workers, leave **Bypass for network**
@@ -190,7 +254,7 @@ large block of memory. Close other tabs running it, or restart the browser.
 ## Tests
 
 ```sh
-bun test
+bun test                # needs Go and openssl for the relay tests
 bun run typecheck
 ```
 

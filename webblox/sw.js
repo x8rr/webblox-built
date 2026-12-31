@@ -3,11 +3,15 @@
 // workers. Those hosts may be unreachable from here, so every cross-origin
 // request is handed to a page in this scope, which sends it over Wisp
 // (host.js) with the Roblox session attached, and the reply comes back here.
-// Same-origin requests are left alone: the server already sends the
-// cross-origin isolation headers the engine's SharedArrayBuffer needs.
+// Of the same-origin requests only the engine's script is touched: relay.js,
+// the WebTransport fallback, goes in front of it, so the page and the engine's
+// workers both get it from any host. The rest are left alone: the server
+// already sends the cross-origin isolation headers SharedArrayBuffer needs.
 
 const SCOPE = new URL(self.registration.scope);
 const PINNED_FLAGS = new URL("engine/PinnedFlags.json", SCOPE).href;
+const ENGINE_SCRIPT = new URL("engine/WebClient.js", SCOPE).pathname;
+const RELAY_SCRIPT = new URL("relay.js", SCOPE).href;
 // WasmPlayer.js loads the engine's flags from here. The engine on disk is one
 // pinned version, so it gets the flags fetched alongside it, not whatever
 // Roblox's live flags are for a newer engine.
@@ -20,9 +24,22 @@ self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim(
 
 self.addEventListener("fetch", (event) => {
   const { request } = event;
-  if (!/^https?:/.test(request.url) || new URL(request.url).origin === self.location.origin) return;
-  event.respondWith(crossOrigin(request, event.clientId));
+  if (!/^https?:/.test(request.url)) return;
+  const url = new URL(request.url);
+  if (url.origin !== self.location.origin) event.respondWith(crossOrigin(request, event.clientId));
+  else if (url.pathname === ENGINE_SCRIPT && request.method === "GET") event.respondWith(engineScript(request));
 });
+
+async function engineScript(request) {
+  const [script, relay] = await Promise.all([fetch(request), fetch(RELAY_SCRIPT, { cache: "no-cache" }).catch(() => null)]);
+  // Without relay.js the engine still plays wherever UDP gets through.
+  if (!script.ok || !relay?.ok) return script;
+  // The isolation headers stay; the workers need them.
+  const headers = new Headers(script.headers);
+  headers.delete("content-encoding");
+  headers.delete("content-length");
+  return new Response(new Blob([await relay.blob(), "\n", await script.blob()]), { headers });
+}
 
 async function crossOrigin(request, clientId) {
   if (request.method === "GET" && FLAGS_URL.test(request.url)) {
