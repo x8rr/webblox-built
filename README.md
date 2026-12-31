@@ -25,6 +25,15 @@ bun start               # http://127.0.0.1:8080/blox/
 `PORT` and `HOST` change where it listens. The page must be served over HTTPS
 (or from `localhost`) for service workers and `SharedArrayBuffer`.
 
+To update an existing install:
+
+```sh
+git pull
+bun install
+bun run build:relay
+bun start            # restart a running server, then reload the page
+```
+
 Open `/blox/` for a small launcher (search, or paste a game link), or go
 straight to a game with `/blox/?placeId=<id>` (`&gameInstanceId=<job id>` for
 one server of it). Joining needs a signed-in Roblox session; see
@@ -70,12 +79,13 @@ flowchart LR
 | Path | Role |
 |---|---|
 | `webblox/index.html`, `host.css` | Host page. Every DOM id in it is looked up by `WasmPlayer.js`; keep them. |
-| `webblox/host.js` | Relay (sw → epoxy → Wisp), cookie jar, session, launcher, engine boot. |
+| `webblox/host.js` | HTTP forwarding (sw → epoxy → Wisp), cookie jar, session, launcher, engine boot. |
 | `webblox/quicklogin.js` | Quick Login: create a code, wait for approval, trade it for a session. |
 | `webblox/sw.js` | Service worker scoped to `/blox/` that hands cross-origin requests to the page, and puts `relay.js` in front of the engine's script. |
 | `webblox/relay.js` | WebTransport fallback: direct first, then over a WebSocket to the relay. |
 | `server/relay.ts` | `createRelay(program)`: the relay's WebSocket side, limited to Roblox's game servers. |
 | `relay/main.go` | Makes one player's WebTransport connection to the game server. |
+| `relay/internal/fakegame/` | Stand-in game server for the relay tests. |
 | `server/blox.ts` | `createBloxHandler(paths)`: serves `/blox/*` with the isolation headers, sends the gzip copy of `WebClient.wasm`, falls back to Roblox's CDN for engine files missing on disk. |
 | `server.ts` | Standalone server: `/blox/`, a Wisp server at `/wisp/` limited to Roblox hosts on port 443, and the relay at `/relay/`. |
 | `scripts/fetch-webblox.mjs` | Downloads the engine from `setup.rbxcdn.com` (resumable, size-checked). |
@@ -133,6 +143,21 @@ The connection is made by a small Go program, `relay/main.go`, because the
 JavaScript WebTransport clients cannot set `Origin`. It uses
 [`webtransport-go`](https://github.com/quic-go/webtransport-go) 0.9.0: later
 releases need QUIC features the game servers do not have.
+
+## Hosting it
+
+Any HTTPS reverse proxy or tunnel in front of `bun start` works, as long as it
+passes WebSockets through on `/wisp/` and `/relay/`. With a Cloudflare quick
+tunnel:
+
+```sh
+bun start
+cloudflared tunnel --url http://localhost:8080   # open the printed URL + /blox/
+```
+
+The session and settings are stored per address, so a new tunnel URL means
+signing in again. Everyone who plays through your server shares its IP (for
+Roblox's rate limits) and its upload bandwidth.
 
 ## Embedding in your own server
 
@@ -238,7 +263,15 @@ curl https://clientsettings.roblox.com/v2/client-version/WebClientApp
 
 **Error 279.** No connection to the game server. The browser console's
 `[relay]` lines and the server's `[webblox] relay` lines say what each attempt
-did; see [The game traffic relay](#the-game-traffic-relay).
+did; see [The game traffic relay](#the-game-traffic-relay). If the server
+printed nothing, the browser never reached `/relay/`: check that the server is
+running and that your proxy passes WebSockets. Otherwise:
+
+| The server says | Fix |
+|---|---|
+| `the relay is not built` | `bun run build:relay` (needs Go). |
+| `no answer in 10s` | The server's own network blocks outbound UDP; host it elsewhere. |
+| `received status 403` | The game server refused the join. Rejoin, and update the engine. |
 
 **CORS or `Cross-Origin-Resource-Policy` errors, or a `405` on a preflight.**
 The page never calls Roblox directly: `sw.js` must catch every request. In
